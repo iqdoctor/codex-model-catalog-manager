@@ -365,13 +365,18 @@ def resolved_generation(root: Path) -> Path:
         os.symlink(raw_target, str(temporary))
         try:
             os.replace(str(temporary), str(pointer))
+        except OSError as exc:
+            raise CatalogError("cannot restore catalog.current from its validated hint: {}".format(exc))
         finally:
             if temporary.is_symlink():
                 temporary.unlink()
+        try:
+            fsync_dir(root)
+        except OSError as exc:
+            raise CatalogError("indeterminate pointer restoration after symlink replacement: {}; validate catalog.current again".format(exc))
     raw_target = os.readlink(str(pointer))
     target = _generation_target(root, raw_target)
     validate_generation(target, target.name)
-    _write_pointer_hint(root, raw_target)
     return target
 
 
@@ -395,6 +400,27 @@ def _write_pointer_hint(root: Path, raw_target: str) -> None:
     contents = (raw_target + "\n").encode("utf-8")
     if not hint.is_file() or hint.is_symlink() or hint.read_bytes() != contents:
         atomic_write(hint, contents)
+
+
+def _sync_pointer_hint(root: Path) -> str:
+    pointer = root / POINTER
+    for _ in range(3):
+        raw_target = os.readlink(str(pointer))
+        target = _generation_target(root, raw_target)
+        validate_generation(target, target.name)
+        _write_pointer_hint(root, raw_target)
+        if os.readlink(str(pointer)) == raw_target:
+            return raw_target
+    raise CatalogError("catalog.current changed repeatedly while synchronizing its pointer hint")
+
+
+def _sync_committed_pointer_hint(root: Path) -> str:
+    try:
+        raw_target = _sync_pointer_hint(root)
+        fsync_dir(root)
+        return raw_target
+    except (OSError, CatalogError) as exc:
+        raise CatalogError("indeterminate commit after pointer replacement: {}; inspect catalog.current and validate its generation".format(exc))
 
 
 def commit_generation(root: Path, contents: Dict[str, bytes]) -> Dict[str, Any]:
@@ -426,8 +452,16 @@ def commit_generation(root: Path, contents: Dict[str, bytes]) -> Dict[str, Any]:
     current_id = None
     if pointer.is_symlink():
         current_id = resolved_generation(root).name
+        if current_id != gen_id:
+            try:
+                current_target = _sync_pointer_hint(root)
+                fsync_dir(root)
+                current_id = Path(current_target).name
+            except (OSError, CatalogError) as exc:
+                raise CatalogError("cannot synchronize current pointer hint before generation replacement: {}".format(exc))
     if current_id == gen_id:
-        return {"status": "unchanged", "generation": gen_id, "pointer": os.readlink(str(pointer))}
+        raw_target = _sync_committed_pointer_hint(root)
+        return {"status": "unchanged", "generation": gen_id, "pointer": raw_target}
     temporary = root / (".catalog.current-" + str(os.getpid()))
     try:
         if temporary.exists() or temporary.is_symlink():
@@ -439,12 +473,8 @@ def commit_generation(root: Path, contents: Dict[str, bytes]) -> Dict[str, Any]:
     finally:
         if temporary.is_symlink():
             temporary.unlink()
-    try:
-        _write_pointer_hint(root, os.readlink(str(pointer)))
-        fsync_dir(root)
-    except OSError as exc:
-        raise CatalogError("indeterminate commit after pointer replacement: {}; inspect catalog.current and validate its generation".format(exc))
-    return {"status": "updated", "generation": gen_id, "pointer": os.readlink(str(pointer))}
+    raw_target = _sync_committed_pointer_hint(root)
+    return {"status": "updated", "generation": gen_id, "pointer": raw_target}
 
 
 def compile_and_commit(root: Path, source_bytes: bytes) -> Dict[str, Any]:

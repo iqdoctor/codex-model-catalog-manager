@@ -41,6 +41,13 @@ class CatalogControlTests(unittest.TestCase):
         model["model_messages"] = messages
         return model
 
+    def candidate_contents(self, note):
+        contents = dict(zip(cc.FILES, cc.build(self.root, self.source)))
+        report = json.loads(contents["catalog.applicability.json"])
+        report["generation_note"] = note
+        contents["catalog.applicability.json"] = cc.canonical_json(report)
+        return contents
+
     def tearDown(self):
         self.temp.cleanup()
 
@@ -94,11 +101,7 @@ class CatalogControlTests(unittest.TestCase):
         hint = self.root / cc.POINTER_HINT
         old_pointer = os.readlink(str(pointer))
         old_hint = hint.read_bytes()
-        generated = cc.build(self.root, self.source)
-        contents = dict(zip(cc.FILES, generated))
-        report = json.loads(contents["catalog.applicability.json"])
-        report["generation_note"] = "new candidate"
-        contents["catalog.applicability.json"] = cc.canonical_json(report)
+        contents = self.candidate_contents("new candidate")
         replace = os.replace
 
         def fail_pointer_replace(source, destination):
@@ -111,6 +114,96 @@ class CatalogControlTests(unittest.TestCase):
                 cc.commit_generation(self.root, contents)
         self.assertEqual(os.readlink(str(pointer)), old_pointer)
         self.assertEqual(hint.read_bytes(), old_hint)
+
+    def test_pointer_replace_failure_reconciles_old_hint_before_commit(self):
+        cc.compile_and_commit(self.root, self.source)
+        pointer = self.root / cc.POINTER
+        hint = self.root / cc.POINTER_HINT
+        old_pointer = os.readlink(str(pointer))
+        hint.write_text("stale hint\n")
+        contents = self.candidate_contents("new candidate")
+        replace = os.replace
+
+        def fail_pointer_replace(source, destination):
+            if Path(destination) == pointer:
+                raise OSError("injected pointer replacement failure")
+            replace(source, destination)
+
+        with patch.object(cc.os, "replace", side_effect=fail_pointer_replace):
+            with self.assertRaisesRegex(cc.CatalogError, "cannot replace catalog.current"):
+                cc.commit_generation(self.root, contents)
+        self.assertEqual(os.readlink(str(pointer)), old_pointer)
+        self.assertEqual(hint.read_text(), old_pointer + "\n")
+
+    def test_pointer_hint_rereads_after_a_newer_pointer_supersedes_it(self):
+        cc.compile_and_commit(self.root, self.source)
+        original_contents = dict(zip(cc.FILES, cc.build(self.root, self.source)))
+        newer_contents = self.candidate_contents("newer pointer")
+        newer = cc.commit_generation(self.root, newer_contents)["pointer"]
+        cc.commit_generation(self.root, original_contents)
+        pointer = self.root / cc.POINTER
+        hint = self.root / cc.POINTER_HINT
+        older = os.readlink(str(pointer))
+        hint.write_text(newer + "\n")
+        write_hint = cc.atomic_write
+        superseded = False
+
+        def advance_pointer_after_hint_write(path, data):
+            nonlocal superseded
+            write_hint(path, data)
+            if path == hint and data == (older + "\n").encode() and not superseded:
+                temporary = self.root / ".race-pointer"
+                os.symlink(newer, str(temporary))
+                os.replace(str(temporary), str(pointer))
+                superseded = True
+
+        with patch.object(cc, "atomic_write", side_effect=advance_pointer_after_hint_write):
+            stable_target = cc._sync_pointer_hint(self.root)
+        self.assertTrue(superseded)
+        self.assertEqual(stable_target, os.readlink(str(pointer)))
+        self.assertEqual(hint.read_text(), stable_target + "\n")
+
+    def test_noop_commit_reconciles_hint_after_indeterminate_post_replace_flush(self):
+        cc.compile_and_commit(self.root, self.source)
+        contents = self.candidate_contents("flush recovery candidate")
+        pointer = self.root / cc.POINTER
+        replace = os.replace
+        flush = cc.fsync_dir
+        pointer_replaced = False
+        failed_flush = False
+
+        def mark_pointer_replace(source, destination):
+            nonlocal pointer_replaced
+            replace(source, destination)
+            if Path(destination) == pointer:
+                pointer_replaced = True
+
+        def fail_post_replace_flush(path):
+            nonlocal failed_flush
+            if pointer_replaced and Path(path) == self.root and not failed_flush:
+                failed_flush = True
+                raise OSError("injected post-replace flush failure")
+            flush(path)
+
+        with patch.object(cc.os, "replace", side_effect=mark_pointer_replace), patch.object(cc, "fsync_dir", side_effect=fail_post_replace_flush):
+            with self.assertRaisesRegex(cc.CatalogError, "indeterminate commit after pointer replacement"):
+                cc.commit_generation(self.root, contents)
+        self.assertTrue(failed_flush)
+        current_target = os.readlink(str(pointer))
+        self.assertEqual((self.root / cc.POINTER_HINT).read_text(), current_target + "\n")
+        result = cc.commit_generation(self.root, contents)
+        self.assertEqual(result["status"], "unchanged")
+        self.assertEqual(result["pointer"], os.readlink(str(pointer)))
+
+    def test_pointer_restoration_directory_flush_failure_is_indeterminate(self):
+        cc.compile_and_commit(self.root, self.source)
+        pointer = self.root / cc.POINTER
+        pointer.unlink()
+        with patch.object(cc, "fsync_dir", side_effect=OSError("injected directory flush failure")):
+            with self.assertRaisesRegex(cc.CatalogError, "indeterminate pointer restoration"):
+                cc.resolved_generation(self.root)
+        self.assertTrue(pointer.is_symlink())
+        self.assertEqual(cc.resolved_generation(self.root).name, os.readlink(str(pointer)).split("/")[-1])
 
     def test_imported_model_rows_require_supported_codex_shape(self):
         catalog = json.loads(self.source)
