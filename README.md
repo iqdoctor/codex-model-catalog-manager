@@ -32,4 +32,4 @@ The configured improved catalog is a full catalog replacement. Bundled catalog p
 
 ## Plugin layout
 
-The root `plugin.json` and `skills/catalog-control/SKILL.md` are the portable plugin entry points. After `codex plugin add`, run `bin/post-install` from the installed plugin directory. This required step validates the retained generation and creates the relative `catalog.current` pointer if the installer omitted it. V1 contains no lifecycle hooks. Local state and generated catalogs are excluded by `.gitignore`; import a catalog before using generated-catalog commands.
+The root `plugin.json` and `skills/catalog-control/SKILL.md` are the portable plugin entry points. After `codex plugin add`, run `bin/post-install` from the installed plugin directory. This required step validates the retained generation and creates the relative `catalog.current` pointer if the installer omitted it. V1 contains no lifecycle hooks. Private local state is ignored by `.gitignore`, while catalog generations and pointer files are committed; import a catalog before using generated-catalog commands.
