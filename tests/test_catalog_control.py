@@ -1,4 +1,5 @@
 import json
+import copy
 import os
 import shutil
 import subprocess
@@ -19,9 +20,25 @@ class CatalogControlTests(unittest.TestCase):
         self.root = Path(self.temp.name) / "project"
         shutil.copytree(PROJECT / "config", self.root / "config")
         shutil.copytree(PROJECT / "instructions", self.root / "instructions")
-        (self.root / "config/rebased-anchors.yaml").write_bytes(b'{"schema_version":1,"records":[]}\n')
         (self.root / "src").mkdir()
         self.source = FIXTURE.read_bytes()
+        fixture_model = json.loads(self.source)["models"][0]
+        configured = next(item for item in cc.config_data(self.root)["instructions"] if item["id"] == "delegated-tool-authority")
+        accepted = cc.nested_text(fixture_model, configured["field"])
+        body = (self.root / "instructions" / configured["file"]).read_text().rstrip("\n")
+        record = {
+            "instruction_id": configured["id"], "field": configured["field"],
+            "model_id": fixture_model["slug"], "source_fingerprint": cc.source_fingerprint(self.source),
+            "accepted_anchor": accepted, "anchor_sha256": cc.source_fingerprint(accepted.encode()),
+            "replacement": body,
+        }
+        (self.root / "config/rebased-anchors.yaml").write_bytes(cc.canonical_json({"schema_version": 1, "records": [record]}))
+
+    def model_row(self, model_id, messages):
+        model = copy.deepcopy(json.loads(self.source)["models"][0])
+        model["slug"] = model_id
+        model["model_messages"] = messages
+        return model
 
     def tearDown(self):
         self.temp.cleanup()
@@ -51,6 +68,124 @@ class CatalogControlTests(unittest.TestCase):
         self.assertEqual(os.readlink(str(self.root / cc.POINTER)), target)
         self.assertEqual(set((self.root / cc.GENERATIONS).iterdir()), generation_set)
 
+    def test_current_generation_validates_report_and_four_file_address(self):
+        cc.compile_and_commit(self.root, self.source)
+        generation = cc.resolved_generation(self.root)
+        report_path = generation / "catalog.applicability.json"
+        original_report = report_path.read_bytes()
+        report = json.loads(original_report)
+        report["source_fingerprint"] = "0" * 64
+        report_path.write_bytes(cc.canonical_json(report))
+        with self.assertRaisesRegex(cc.CatalogError, "applicability"):
+            cc.resolved_generation(self.root)
+        report_path.write_bytes(original_report)
+        with self.assertRaisesRegex(cc.CatalogError, "generation ID"):
+            cc.validate_generation(generation, "0" * 64)
+        report_path.write_bytes(original_report)
+        improved_path = generation / "catalog.improved.json"
+        improved_path.write_bytes(improved_path.read_bytes() + b" ")
+        with self.assertRaisesRegex(cc.CatalogError, "generation ID"):
+            cc.resolved_generation(self.root)
+
+    def test_imported_model_rows_require_supported_codex_shape(self):
+        catalog = json.loads(self.source)
+        model = catalog["models"][0]
+        self.assertIn("model_messages", model)
+        self.assertIsInstance(model["supported_reasoning_levels"], list)
+        cc.catalog_models(catalog)
+        incomplete = copy.deepcopy(catalog)
+        del incomplete["models"][0]["display_name"]
+        with self.assertRaisesRegex(cc.CatalogError, "display_name"):
+            cc.catalog_models(incomplete)
+        wrong_type = copy.deepcopy(catalog)
+        wrong_type["models"][0]["supported_reasoning_levels"] = "low"
+        with self.assertRaisesRegex(cc.CatalogError, "supported_reasoning_levels"):
+            cc.catalog_models(wrong_type)
+        optional_variation = copy.deepcopy(catalog)
+        optional_variation["models"][0]["model_specialty"] = "specialty"
+        cc.catalog_models(optional_variation)
+        optional_variation["models"][0].pop("model_specialty")
+        optional_variation["models"][0]["preserved_extra"] = {"x": 1}
+        cc.catalog_models(optional_variation)
+        self.assertEqual(optional_variation["models"][0]["preserved_extra"], {"x": 1})
+
+    def test_missing_installed_pointer_is_restored_from_relative_hint(self):
+        cc.compile_and_commit(self.root, self.source)
+        hint = self.root / cc.POINTER_HINT
+        self.assertEqual(hint.read_text().strip(), os.readlink(str(self.root / cc.POINTER)))
+        (self.root / cc.POINTER).unlink()
+        relocated = self.root.with_name("relocated-package")
+        self.root.rename(relocated)
+        resolved = cc.resolved_generation(relocated)
+        self.assertEqual(resolved.name, (relocated / cc.POINTER_HINT).read_text().strip().split("/")[-1])
+        self.assertTrue((relocated / cc.POINTER).is_symlink())
+        self.assertFalse(os.path.isabs(os.readlink(str(relocated / cc.POINTER))))
+
+    def test_invalid_installed_pointer_hint_is_rejected(self):
+        cc.compile_and_commit(self.root, self.source)
+        (self.root / cc.POINTER).unlink()
+        (self.root / cc.POINTER_HINT).write_text("../outside\n")
+        with self.assertRaisesRegex(cc.CatalogError, "resolve inside"):
+            cc.resolved_generation(self.root)
+        self.assertFalse((self.root / cc.POINTER).exists())
+
+    def test_instruction_body_must_be_markdown_inside_instruction_directory(self):
+        cfg_path = self.root / "config/catalog.yaml"
+        cfg = cc.config_data(self.root)
+        cfg["instructions"][0]["file"] = "../outside.md"
+        (self.root / "outside.md").write_text("outside")
+        cfg_path.write_bytes(cc.canonical_json(cfg))
+        with self.assertRaisesRegex(cc.CatalogError, "instruction path"):
+            cc.config_data(self.root)
+        cfg["instructions"][0]["file"] = "escape.md"
+        (self.root / "instructions/escape.md").symlink_to(self.root / "outside.md")
+        cfg_path.write_bytes(cc.canonical_json(cfg))
+        with self.assertRaisesRegex(cc.CatalogError, "instruction path"):
+            cc.config_data(self.root)
+        cfg["instructions"][0]["file"] = "completion-outcome.txt"
+        cfg_path.write_bytes(cc.canonical_json(cfg))
+        with self.assertRaisesRegex(cc.CatalogError, "instruction path"):
+            cc.config_data(self.root)
+
+    def test_stale_rebase_conflicts_even_when_original_anchor_reappears(self):
+        cfg = cc.config_data(self.root)
+        for item in cfg["instructions"]:
+            if item["id"] != "completion-outcome":
+                item["enabled"] = False
+        (self.root / "config/catalog.yaml").write_bytes(cc.canonical_json(cfg))
+        accepted = "A previously reviewed but now stale paragraph."
+        replacement = (self.root / "instructions/completion-outcome.md").read_text().rstrip("\n")
+        record = {
+            "instruction_id": "completion-outcome",
+            "field": "model_messages.persistent_instructions",
+            "model_id": "fixture.model",
+            "source_fingerprint": "0" * 64,
+            "accepted_anchor": accepted,
+            "anchor_sha256": cc.source_fingerprint(accepted.encode("utf-8")),
+            "replacement": replacement,
+        }
+        (self.root / "config/rebased-anchors.yaml").write_bytes(cc.canonical_json({"schema_version": 1, "records": [record]}))
+        with self.assertRaises(cc.CatalogError) as raised:
+            cc.build(self.root, self.source)
+        self.assertIn("fingerprint", raised.exception.details["conflicts"][0]["reason"])
+
+    def test_unknown_set_version_leaves_authored_config_unchanged(self):
+        cc.compile_and_commit(self.root, self.source)
+        config_path = self.root / "config/catalog.yaml"
+        original = config_path.read_bytes()
+        with self.assertRaisesRegex(cc.CatalogError, "absent from source"):
+            cc.edit_version(self.root, "unknown-model", "v2")
+        self.assertEqual(config_path.read_bytes(), original)
+
+    def test_instruction_paths_reject_internal_symlink_and_non_markdown(self):
+        cfg_path = self.root / "config/catalog.yaml"
+        cfg = cc.config_data(self.root)
+        (self.root / "instructions/alias.md").symlink_to(self.root / "instructions/completion-outcome.md")
+        cfg["instructions"][0]["file"] = "alias.md"
+        cfg_path.write_bytes(cc.canonical_json(cfg))
+        with self.assertRaisesRegex(cc.CatalogError, "instruction path"):
+            cc.config_data(self.root)
+
     def test_drift_conflict_keeps_previous_pointer(self):
         cc.compile_and_commit(self.root, self.source)
         pointer_before = os.readlink(str(self.root / cc.POINTER))
@@ -66,7 +201,7 @@ class CatalogControlTests(unittest.TestCase):
         instruction["anchor"] = "intentionally absent legacy anchor"
         (self.root / "config/catalog.yaml").write_bytes(cc.canonical_json(cfg))
         current = "prefix\nOnly send a `final` message after concluding that no follow-up or proactive work could be a useful continuation of any user request in the current turn.\nsuffix"
-        fixture = {"models": [{"slug": "fixture.model", "model_messages": {"persistent_instructions": current, "instructions_template": "", "multi_agent": {"role": {"root": ""}}}}]}
+        fixture = {"models": [self.model_row("fixture.model", {"persistent_instructions": current, "instructions_template": "", "multi_agent": {"role": {"root": ""}}})]}
         source = cc.canonical_json(fixture)
         # Disable the other four proposal records for this focused rebase test.
         cfg = cc.config_data(self.root)
@@ -89,16 +224,16 @@ class CatalogControlTests(unittest.TestCase):
         accepted = "A unique current paragraph about concurrent independent tasks."
         models = []
         for model_id in ("gpt-6.3-astra", "gpt-5.5"):
-            models.append({"slug": model_id, "model_messages": {
+            models.append(self.model_row(model_id, {
                 "persistent_instructions": anchors["completion-outcome"] + "\n" + anchors["async-message-fallback"],
                 "instructions_template": anchors["progress-wait-monitoring"] + "\nA model-specific parallelism paragraph.",
                 "multi_agent": {"role": {"root": anchors["delegated-tool-authority"]}},
-            }})
-        models.append({"slug": "fixture.model", "model_messages": {
+            }))
+        models.append(self.model_row("fixture.model", {
             "persistent_instructions": anchors["completion-outcome"] + "\n" + anchors["async-message-fallback"],
             "instructions_template": anchors["progress-wait-monitoring"] + "\n" + accepted,
             "multi_agent": {"role": {"root": anchors["delegated-tool-authority"]}},
-        }})
+        }))
         source = cc.canonical_json({"models": models})
         parallel = by_instruction["parallelism-concise"]
         body = (self.root / "instructions" / parallel["file"]).read_text().rstrip("\n")

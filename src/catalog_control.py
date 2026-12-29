@@ -19,9 +19,37 @@ from typing import Any, Dict, List, Optional, Tuple
 ROOT = Path(__file__).resolve().parents[1]
 GENERATIONS = ".catalog-generations"
 POINTER = "catalog.current"
+POINTER_HINT = "catalog.current.target"
 FILES = ("catalog.source.json", "catalog.base.json", "catalog.improved.json", "catalog.applicability.json")
 MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+GENERATION_ID = re.compile(r"^[0-9a-f]{64}$")
 ALLOWED_VERSIONS = {"v1", "v2"}
+
+MODEL_FIELD_TYPES = {
+    "slug": str, "display_name": str, "description": str, "comp_hash": str,
+    "context_window": int,
+    "max_context_window": int, "effective_context_window_percent": int,
+    "default_reasoning_level": str, "default_reasoning_summary": str,
+    "default_verbosity": str, "supported_reasoning_levels": list,
+    "supports_reasoning_effort_updates": bool, "support_verbosity": bool,
+    "supported_in_api": bool, "visibility": str, "shell_type": str,
+    "apply_patch_tool_type": str, "base_instructions": str,
+    "model_messages": dict,
+    "priority": int, "service_tiers": list,
+    "additional_speed_tiers": list, "input_modalities": list,
+    "experimental_supported_tools": list, "truncation_policy": dict,
+    "include_apps_usage_instructions": bool,
+    "include_plugin_usage_instructions": bool,
+    "include_skills_usage_instructions": bool, "supports_experimental_context": bool,
+    "supports_image_detail_original": bool, "supports_search_tool": bool,
+    "node_repl_auto_review_required": bool, "node_repl_disabled": bool,
+    "use_responses_lite": bool, "web_search_tool_type": str,
+}
+OPTIONAL_MODEL_FIELD_TYPES = {
+    "availability_nux": (dict, type(None)), "default_service_tier": str,
+    "model_specialty": str, "multi_agent_reasoning_effort": str,
+    "multi_agent_version": str, "tool_mode": str, "upgrade": (dict, type(None)),
+}
 
 
 class CatalogError(Exception):
@@ -55,7 +83,15 @@ def catalog_models(catalog: Any) -> List[Dict[str, Any]]:
     models = catalog["models"]
     seen = set()
     for model in models:
-        if not isinstance(model, dict) or not isinstance(model.get("slug"), str) or not MODEL_ID.fullmatch(model["slug"]):
+        if not isinstance(model, dict):
+            raise CatalogError("each catalog model must be an object")
+        for field, expected_type in MODEL_FIELD_TYPES.items():
+            if field not in model or not isinstance(model[field], expected_type) or (expected_type is int and isinstance(model[field], bool)):
+                raise CatalogError("catalog model requires {} with type {}".format(field, expected_type.__name__))
+        for field, expected_type in OPTIONAL_MODEL_FIELD_TYPES.items():
+            if field in model and not isinstance(model[field], expected_type):
+                raise CatalogError("catalog model field {} has invalid type".format(field))
+        if not MODEL_ID.fullmatch(model["slug"]):
             raise CatalogError("each catalog model must have a valid string slug")
         if model["slug"] in seen:
             raise CatalogError("duplicate model slug: {}".format(model["slug"]))
@@ -85,9 +121,12 @@ def config_data(root: Path) -> Dict[str, Any]:
         ids.add(item["id"])
         if not item["field"].startswith("model_messages."):
             raise CatalogError("unsupported instruction field for {}".format(item["id"]))
-        body_path = (root / "instructions" / item["file"]).resolve()
-        if root.resolve() not in body_path.parents:
-            raise CatalogError("instruction path escapes the project: {}".format(item["file"]))
+        relative_file = Path(item["file"])
+        instructions_dir = (root / "instructions").resolve()
+        configured_path = instructions_dir / item["file"]
+        body_path = configured_path.resolve()
+        if relative_file.is_absolute() or ".." in relative_file.parts or configured_path.suffix != ".md" or instructions_dir not in body_path.parents or configured_path.is_symlink():
+            raise CatalogError("invalid instruction path: {}".format(item["file"]))
         if not body_path.is_file():
             raise CatalogError("missing instruction file for {}: {}".format(item["id"], body_path))
         if not body_path.read_text(encoding="utf-8").strip():
@@ -219,16 +258,22 @@ def build(root: Path, source_bytes: bytes) -> Tuple[bytes, bytes, bytes, bytes]:
             if current is None:
                 skipped.append({"model_id": model_id, "reason": "target field missing or not a string"})
                 continue
+            rec = record_map.get((instruction_id, model_id, field))
+            if rec is not None and (rec["source_fingerprint"] != fingerprint or rec["replacement"] != body or rec["anchor_sha256"] != source_fingerprint(rec["accepted_anchor"].encode("utf-8"))):
+                conflicts.append({"instruction_id": instruction_id, "model_id": model_id, "reason": "accepted rebase fingerprint or pinned replacement mismatch"})
+                continue
             count = current.count(instruction["anchor"])
             if count:
                 matched.append(model_id)
+                if rec is not None:
+                    conflicts.append({"instruction_id": instruction_id, "model_id": model_id, "reason": "original anchor reappeared after the accepted source fingerprint"})
+                    continue
                 if count != 1:
                     conflicts.append({"instruction_id": instruction_id, "model_id": model_id, "reason": "literal anchor occurs {} times".format(count)})
                     continue
                 assign_nested(model, field, current.replace(instruction["anchor"], body, 1))
                 applied.append(model_id)
                 continue
-            rec = record_map.get((instruction_id, model_id, field))
             if rec is None:
                 exclusion = exclusion_map.get((instruction_id, model_id, field))
                 if exclusion is not None:
@@ -238,9 +283,6 @@ def build(root: Path, source_bytes: bytes) -> Tuple[bytes, bytes, bytes, bytes]:
                     conflicts.append({"instruction_id": instruction_id, "model_id": model_id, "field": field, "current_text": current, "reason": "no exact anchor in catalog; skill-mediated scoped rebase required"})
                 else:
                     skipped.append({"model_id": model_id, "reason": "exact anchor not present for this model"})
-                continue
-            if rec["source_fingerprint"] != fingerprint or rec["replacement"] != body or rec["anchor_sha256"] != source_fingerprint(rec["accepted_anchor"].encode("utf-8")):
-                conflicts.append({"instruction_id": instruction_id, "model_id": model_id, "reason": "accepted rebase fingerprint or pinned replacement mismatch"})
                 continue
             if current.count(rec["accepted_anchor"]) != 1:
                 conflicts.append({"instruction_id": instruction_id, "model_id": model_id, "reason": "accepted rebase target text changed or is not unique"})
@@ -260,14 +302,38 @@ def build(root: Path, source_bytes: bytes) -> Tuple[bytes, bytes, bytes, bytes]:
     return source_bytes, canonical_json(base), canonical_json(improved), canonical_json(applicability)
 
 
-def validate_generation(directory: Path) -> None:
+def validate_generation(directory: Path, expected_id: Optional[str] = None) -> None:
+    contents = {}
     for name in FILES:
         path = directory / name
         if not path.is_file():
             raise CatalogError("generation missing {}".format(name))
-        data = path.read_bytes()
-        if name != "catalog.applicability.json":
-            catalog_models(json.loads(data.decode("utf-8")))
+        contents[name] = path.read_bytes()
+    try:
+        source = json.loads(contents["catalog.source.json"].decode("utf-8"))
+        base = json.loads(contents["catalog.base.json"].decode("utf-8"))
+        improved = json.loads(contents["catalog.improved.json"].decode("utf-8"))
+        report = json.loads(contents["catalog.applicability.json"].decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise CatalogError("generation contains invalid JSON: {}".format(exc))
+    source_models = catalog_models(source)
+    catalog_models(base)
+    catalog_models(improved)
+    if not isinstance(report, dict) or report.get("schema_version") != 1 or report.get("source_fingerprint") != source_fingerprint(contents["catalog.source.json"]) or not isinstance(report.get("source_model_count"), int) or isinstance(report.get("source_model_count"), bool) or report["source_model_count"] != len(source_models) or not isinstance(report.get("instructions"), list):
+        raise CatalogError("invalid applicability report metadata")
+    instruction_ids = set()
+    for row in report["instructions"]:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not isinstance(row.get("field"), str) or not isinstance(row.get("matched_model_ids"), list) or not isinstance(row.get("applied_model_ids"), list) or not isinstance(row.get("skipped"), list):
+            raise CatalogError("invalid applicability instruction row")
+        if row["id"] in instruction_ids:
+            raise CatalogError("duplicate applicability instruction ID")
+        instruction_ids.add(row["id"])
+        if any(not isinstance(value, str) for value in row["matched_model_ids"] + row["applied_model_ids"]) or not set(row["applied_model_ids"]).issubset(row["matched_model_ids"]):
+            raise CatalogError("invalid applicability instruction model IDs")
+        if any(not isinstance(item, dict) or not isinstance(item.get("model_id"), str) or not isinstance(item.get("reason"), str) or not item["reason"] for item in row["skipped"]):
+            raise CatalogError("invalid applicability skipped row")
+    if expected_id is not None and (not GENERATION_ID.fullmatch(expected_id) or generation_id(contents) != expected_id):
+        raise CatalogError("generation ID does not match its four-file content address")
 
 
 def generation_id(contents: Dict[str, bytes]) -> str:
@@ -286,15 +352,37 @@ def fsync_dir(path: Path) -> None:
 def resolved_generation(root: Path) -> Path:
     pointer = root / POINTER
     if not pointer.is_symlink():
-        raise CatalogError("catalog.current is missing or is not a relative symlink; run sync --import first")
+        hint_path = root / POINTER_HINT
+        if pointer.exists() or not hint_path.is_file() or hint_path.is_symlink():
+            raise CatalogError("catalog.current is missing or is not a relative symlink; run sync --import first")
+        raw_target = hint_path.read_text(encoding="utf-8").strip()
+        target = _generation_target(root, raw_target)
+        validate_generation(target, target.name)
+        temporary = root / (".catalog.current-" + str(os.getpid()))
+        os.symlink(raw_target, str(temporary))
+        try:
+            os.replace(str(temporary), str(pointer))
+        finally:
+            if temporary.is_symlink():
+                temporary.unlink()
     raw_target = os.readlink(str(pointer))
+    target = _generation_target(root, raw_target)
+    validate_generation(target, target.name)
+    return target
+
+
+def _generation_target(root: Path, raw_target: str) -> Path:
     if os.path.isabs(raw_target):
         raise CatalogError("catalog.current must use a relative target")
-    target = (root / raw_target).resolve(strict=True)
+    try:
+        target = (root / raw_target).resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise CatalogError("catalog.current target cannot resolve inside .catalog-generations: {}".format(exc))
     generations = (root / GENERATIONS).resolve()
-    if generations not in target.parents or not target.is_dir():
+    if generations not in target.parents or not target.is_dir() or target.parent != generations or not GENERATION_ID.fullmatch(target.name):
         raise CatalogError("catalog.current does not resolve inside .catalog-generations")
-    validate_generation(target)
+    if raw_target != os.path.join(GENERATIONS, target.name):
+        raise CatalogError("catalog.current target must name one generation directly")
     return target
 
 
@@ -316,7 +404,7 @@ def commit_generation(root: Path, contents: Dict[str, bytes]) -> Dict[str, Any]:
                     handle.write(contents[name])
                     handle.flush()
                     os.fsync(handle.fileno())
-            validate_generation(staging)
+            validate_generation(staging, gen_id)
             fsync_dir(staging)
             os.rename(str(staging), str(final))
             fsync_dir(generations)
@@ -325,6 +413,10 @@ def commit_generation(root: Path, contents: Dict[str, bytes]) -> Dict[str, Any]:
             raise
     current_id = None
     pointer = root / POINTER
+    hint = root / POINTER_HINT
+    hint_data = (os.path.join(GENERATIONS, gen_id) + "\n").encode("utf-8")
+    if not hint.is_file() or hint.is_symlink() or hint.read_bytes() != hint_data:
+        atomic_write(hint, hint_data)
     if pointer.is_symlink():
         current_id = resolved_generation(root).name
     if current_id == gen_id:
@@ -377,6 +469,9 @@ def edit_version(root: Path, model_id: str, version: str) -> None:
     if not MODEL_ID.fullmatch(model_id) or version not in ALLOWED_VERSIONS:
         raise CatalogError("usage: set-version MODEL_ID v1|v2")
     cfg = config_data(root)
+    source_models = catalog_models(load_json(resolved_generation(root) / "catalog.source.json"))
+    if model_id not in {model["slug"] for model in source_models}:
+        raise CatalogError("model id is absent from source: {}".format(model_id))
     cfg["model_versions"][model_id] = version
     path = root / "config/catalog.yaml"
     atomic_write(path, canonical_json(cfg))
