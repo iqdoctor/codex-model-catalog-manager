@@ -1,5 +1,5 @@
 {
   "name": "catalog-control",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Inspect and deterministically build a Codex model catalog from versioned settings and instructions."
 }

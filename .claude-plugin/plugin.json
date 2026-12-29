@@ -1,0 +1,9 @@
+{
+  "name": "catalog-control",
+  "version": "0.1.1",
+  "description": "Inspect and deterministically build Codex model catalogs from versioned settings and instructions.",
+  "author": {
+    "name": "Strato Space"
+  },
+  "skills": "./skills/"
+}
