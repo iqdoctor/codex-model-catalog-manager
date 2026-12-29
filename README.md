@@ -1,0 +1,35 @@
+# Codex Model Catalog Manager
+
+Standalone `catalog-control` plugin for inspecting and deterministically compiling Codex bundled model catalogs. Authored YAML and fixed-name instruction Markdown are inputs; JSON output is stored in content-addressed generations behind the relative `catalog.current` symlink.
+
+## Requirements
+
+- Python 3.9 or newer; the CLI uses only the Python standard library.
+- Codex CLI only for `sync --import`.
+
+`config/catalog.yaml` and `config/rebased-anchors.yaml` use the JSON-compatible subset of YAML 1.2. This keeps parsing dependency-free while the files remain valid YAML.
+
+## Commands
+
+```sh
+bin/catalog-control instructions
+bin/catalog-control sync --import  # import current `codex debug models --bundled` output
+bin/catalog-control models
+bin/catalog-control set-version gpt-example v2
+bin/catalog-control sync           # deterministic rebuild; no exporter or LLM call
+bin/catalog-control applicability
+bin/catalog-control validate
+python3 -m unittest discover -s tests
+```
+
+Plain `sync` requires an existing `catalog.current`; the first generation must be created with `sync --import`. Import and sync validate all candidates before replacing the pointer. A failed patch or build leaves the current generation active. Each generation contains `catalog.source.json`, `catalog.base.json`, `catalog.improved.json`, and `catalog.applicability.json`; the source snapshot is the exact exporter stdout bytes.
+
+Instruction drift is handled through the skill's reviewed, exact-model rebase flow. The CLI never calls an LLM. Rebase records retain their model/field scope and bind to the exact source fingerprint.
+
+## Runtime limits
+
+The configured improved catalog is a full catalog replacement. Bundled catalog presence does not establish account availability. Per-model V1/V2 metadata is experimental and depends on exact Codex version and thread state. With the global `features.multi_agent_v2` feature left unset, selected-model catalog metadata can apply on the documented build; a globally enabled V2 feature overrides it. Existing threads may retain a pinned runtime, so a new thread may be needed. This package does not edit `~/.codex/config.toml` or delete local files.
+
+## Plugin layout
+
+The root `plugin.json` and `skills/catalog-control/SKILL.md` are the portable plugin entry points. V1 contains no lifecycle hooks. Local state and generated catalogs are excluded by `.gitignore`; import a catalog before using generated-catalog commands.

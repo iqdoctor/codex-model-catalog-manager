@@ -1,0 +1,8 @@
+.omx/
+.beads/
+.entire/
+.omx-state-locks/
+.omx-state-locks.identity.json
+
+__pycache__/
+*.py[cod]

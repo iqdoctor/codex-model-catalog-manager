@@ -1,0 +1,264 @@
+{
+  "instructions": [
+    {
+      "applied_model_ids": [
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6-sol",
+        "gpt-6-luna"
+      ],
+      "field": "model_messages.persistent_instructions",
+      "id": "completion-outcome",
+      "matched_model_ids": [
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6-sol",
+        "gpt-6-luna"
+      ],
+      "skipped": [
+        {
+          "model_id": "gpt-6.3-astra",
+          "reason": "exact anchor not present for this model"
+        },
+        {
+          "model_id": "gpt-6.2-sol",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "gpt-6.2-astra",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "gpt-5.6-sol",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "gpt-5.6-terra",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "gpt-5.6-luna",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "gpt-daybreak-blue-latest",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "gpt-daybreak-red-latest",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "gpt-5.5",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "codex-auto-review",
+          "reason": "target field missing or not a string"
+        }
+      ]
+    },
+    {
+      "applied_model_ids": [
+        "gpt-6.3-astra",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6-sol",
+        "gpt-6-luna",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-5.6-luna",
+        "gpt-daybreak-blue-latest",
+        "gpt-daybreak-red-latest",
+        "gpt-5.5",
+        "codex-auto-review"
+      ],
+      "field": "model_messages.instructions_template",
+      "id": "progress-wait-monitoring",
+      "matched_model_ids": [
+        "gpt-6.3-astra",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6-sol",
+        "gpt-6-luna",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-5.6-luna",
+        "gpt-daybreak-blue-latest",
+        "gpt-daybreak-red-latest",
+        "gpt-5.5",
+        "codex-auto-review"
+      ],
+      "skipped": []
+    },
+    {
+      "applied_model_ids": [
+        "gpt-6.3-astra",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6-sol",
+        "gpt-6-luna"
+      ],
+      "field": "model_messages.multi_agent.role.root",
+      "id": "delegated-tool-authority",
+      "matched_model_ids": [
+        "gpt-6.3-astra",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6-sol",
+        "gpt-6-luna"
+      ],
+      "skipped": [
+        {
+          "model_id": "gpt-5.6-sol",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "gpt-5.6-terra",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "gpt-5.6-luna",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "gpt-daybreak-blue-latest",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "gpt-daybreak-red-latest",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "gpt-5.5",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "codex-auto-review",
+          "reason": "target field missing or not a string"
+        }
+      ]
+    },
+    {
+      "applied_model_ids": [
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6-sol",
+        "gpt-6-luna"
+      ],
+      "field": "model_messages.persistent_instructions",
+      "id": "async-message-fallback",
+      "matched_model_ids": [
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6-sol",
+        "gpt-6-luna"
+      ],
+      "skipped": [
+        {
+          "model_id": "gpt-6.3-astra",
+          "reason": "exact anchor not present for this model"
+        },
+        {
+          "model_id": "gpt-6.2-sol",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "gpt-6.2-astra",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "gpt-5.6-sol",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "gpt-5.6-terra",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "gpt-5.6-luna",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "gpt-daybreak-blue-latest",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "gpt-daybreak-red-latest",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "gpt-5.5",
+          "reason": "target field missing or not a string"
+        },
+        {
+          "model_id": "codex-auto-review",
+          "reason": "target field missing or not a string"
+        }
+      ]
+    },
+    {
+      "applied_model_ids": [
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6-sol",
+        "gpt-6-luna",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-5.6-luna",
+        "gpt-daybreak-blue-latest",
+        "gpt-daybreak-red-latest",
+        "codex-auto-review"
+      ],
+      "field": "model_messages.instructions_template",
+      "id": "parallelism-concise",
+      "matched_model_ids": [
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6-sol",
+        "gpt-6-luna",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-5.6-luna",
+        "gpt-daybreak-blue-latest",
+        "gpt-daybreak-red-latest",
+        "codex-auto-review"
+      ],
+      "skipped": [
+        {
+          "model_id": "gpt-6.3-astra",
+          "reason": "No safe unique semantically equivalent parallelism target exists in this model's instructions_template."
+        },
+        {
+          "model_id": "gpt-5.5",
+          "reason": "The current instruction requires multi_tool_use.parallel exclusively, while the pinned replacement specifies functions.exec and Promise.allSettled."
+        }
+      ]
+    }
+  ],
+  "schema_version": 1,
+  "source_fingerprint": "64d913c365e4aeceadf0e7325df540e98b3bf926237c77e2304c54c03685fcac",
+  "source_model_count": 15
+}
