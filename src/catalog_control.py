@@ -254,13 +254,16 @@ def build(root: Path, source_bytes: bytes) -> Tuple[bytes, bytes, bytes, bytes]:
         )
         for model in improved_models:
             model_id = model["slug"]
-            current = nested_text(model, field)
-            if current is None:
-                skipped.append({"model_id": model_id, "reason": "target field missing or not a string"})
-                continue
             rec = record_map.get((instruction_id, model_id, field))
             if rec is not None and (rec["source_fingerprint"] != fingerprint or rec["replacement"] != body or rec["anchor_sha256"] != source_fingerprint(rec["accepted_anchor"].encode("utf-8"))):
                 conflicts.append({"instruction_id": instruction_id, "model_id": model_id, "reason": "accepted rebase fingerprint or pinned replacement mismatch"})
+                continue
+            current = nested_text(model, field)
+            if current is None:
+                if rec is not None:
+                    conflicts.append({"instruction_id": instruction_id, "model_id": model_id, "reason": "accepted rebase target field is missing or is not a string"})
+                    continue
+                skipped.append({"model_id": model_id, "reason": "target field missing or not a string"})
                 continue
             count = current.count(instruction["anchor"])
             if count:
@@ -368,6 +371,7 @@ def resolved_generation(root: Path) -> Path:
     raw_target = os.readlink(str(pointer))
     target = _generation_target(root, raw_target)
     validate_generation(target, target.name)
+    _write_pointer_hint(root, raw_target)
     return target
 
 
@@ -384,6 +388,13 @@ def _generation_target(root: Path, raw_target: str) -> Path:
     if raw_target != os.path.join(GENERATIONS, target.name):
         raise CatalogError("catalog.current target must name one generation directly")
     return target
+
+
+def _write_pointer_hint(root: Path, raw_target: str) -> None:
+    hint = root / POINTER_HINT
+    contents = (raw_target + "\n").encode("utf-8")
+    if not hint.is_file() or hint.is_symlink() or hint.read_bytes() != contents:
+        atomic_write(hint, contents)
 
 
 def commit_generation(root: Path, contents: Dict[str, bytes]) -> Dict[str, Any]:
@@ -411,12 +422,8 @@ def commit_generation(root: Path, contents: Dict[str, bytes]) -> Dict[str, Any]:
         except Exception:
             shutil.rmtree(str(staging), ignore_errors=True)
             raise
-    current_id = None
     pointer = root / POINTER
-    hint = root / POINTER_HINT
-    hint_data = (os.path.join(GENERATIONS, gen_id) + "\n").encode("utf-8")
-    if not hint.is_file() or hint.is_symlink() or hint.read_bytes() != hint_data:
-        atomic_write(hint, hint_data)
+    current_id = None
     if pointer.is_symlink():
         current_id = resolved_generation(root).name
     if current_id == gen_id:
@@ -427,10 +434,13 @@ def commit_generation(root: Path, contents: Dict[str, bytes]) -> Dict[str, Any]:
             temporary.unlink()
         os.symlink(os.path.join(GENERATIONS, gen_id), str(temporary))
         os.replace(str(temporary), str(pointer))
+    except OSError as exc:
+        raise CatalogError("cannot replace catalog.current: {}".format(exc))
     finally:
         if temporary.is_symlink():
             temporary.unlink()
     try:
+        _write_pointer_hint(root, os.readlink(str(pointer)))
         fsync_dir(root)
     except OSError as exc:
         raise CatalogError("indeterminate commit after pointer replacement: {}; inspect catalog.current and validate its generation".format(exc))

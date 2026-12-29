@@ -7,6 +7,8 @@ description: Inspect and maintain the project's deterministic Codex model catalo
 
 Use the repository CLI at `bin/catalog-control` from the plugin checkout.
 
+After installing the plugin with `codex plugin add`, run `bin/post-install` from the installed plugin directory before using catalog commands. It validates the bundled generation and restores `catalog.current` as a relative symlink if the installer omitted it. This setup is an explicit command; the plugin has no lifecycle hooks.
+
 ## Inspect and build
 
 - Run `bin/catalog-control models` to list IDs and current experimental catalog metadata.

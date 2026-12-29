@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from src import catalog_control as cc
 
@@ -87,6 +88,30 @@ class CatalogControlTests(unittest.TestCase):
         with self.assertRaisesRegex(cc.CatalogError, "generation ID"):
             cc.resolved_generation(self.root)
 
+    def test_pointer_replace_failure_keeps_pointer_and_hint_aligned(self):
+        cc.compile_and_commit(self.root, self.source)
+        pointer = self.root / cc.POINTER
+        hint = self.root / cc.POINTER_HINT
+        old_pointer = os.readlink(str(pointer))
+        old_hint = hint.read_bytes()
+        generated = cc.build(self.root, self.source)
+        contents = dict(zip(cc.FILES, generated))
+        report = json.loads(contents["catalog.applicability.json"])
+        report["generation_note"] = "new candidate"
+        contents["catalog.applicability.json"] = cc.canonical_json(report)
+        replace = os.replace
+
+        def fail_pointer_replace(source, destination):
+            if Path(destination) == pointer:
+                raise OSError("injected pointer replacement failure")
+            replace(source, destination)
+
+        with patch.object(cc.os, "replace", side_effect=fail_pointer_replace):
+            with self.assertRaisesRegex(cc.CatalogError, "cannot replace catalog.current"):
+                cc.commit_generation(self.root, contents)
+        self.assertEqual(os.readlink(str(pointer)), old_pointer)
+        self.assertEqual(hint.read_bytes(), old_hint)
+
     def test_imported_model_rows_require_supported_codex_shape(self):
         catalog = json.loads(self.source)
         model = catalog["models"][0]
@@ -129,6 +154,25 @@ class CatalogControlTests(unittest.TestCase):
             cc.resolved_generation(self.root)
         self.assertFalse((self.root / cc.POINTER).exists())
 
+    def test_post_install_restores_pointer_from_outside_package_cwd(self):
+        package = Path(self.temp.name) / "installed-package"
+        for directory in ("bin", "src", "config"):
+            (package / directory).mkdir(parents=True, exist_ok=True)
+        shutil.copy2(PROJECT / "bin/catalog-control", package / "bin/catalog-control")
+        shutil.copy2(PROJECT / "bin/post-install", package / "bin/post-install")
+        shutil.copy2(PROJECT / "src/catalog_control.py", package / "src/catalog_control.py")
+        shutil.copytree(PROJECT / "instructions", package / "instructions")
+        shutil.copytree(PROJECT / "config", package / "config", dirs_exist_ok=True)
+        generation = cc.resolved_generation(PROJECT)
+        shutil.copytree(generation, package / cc.GENERATIONS / generation.name)
+        shutil.copy2(PROJECT / cc.POINTER_HINT, package / cc.POINTER_HINT)
+        result = subprocess.run([str(package / "bin/post-install")], cwd=self.temp.name, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pointer = package / cc.POINTER
+        self.assertTrue(pointer.is_symlink())
+        self.assertFalse(os.path.isabs(os.readlink(str(pointer))))
+        self.assertEqual(cc.resolved_generation(package).name, generation.name)
+
     def test_instruction_body_must_be_markdown_inside_instruction_directory(self):
         cfg_path = self.root / "config/catalog.yaml"
         cfg = cc.config_data(self.root)
@@ -168,6 +212,30 @@ class CatalogControlTests(unittest.TestCase):
         with self.assertRaises(cc.CatalogError) as raised:
             cc.build(self.root, self.source)
         self.assertIn("fingerprint", raised.exception.details["conflicts"][0]["reason"])
+
+    def test_stale_rebase_with_missing_target_field_is_a_conflict(self):
+        cfg = cc.config_data(self.root)
+        for item in cfg["instructions"]:
+            item["enabled"] = item["id"] == "completion-outcome"
+        (self.root / "config/catalog.yaml").write_bytes(cc.canonical_json(cfg))
+        catalog = json.loads(self.source)
+        catalog["models"][0]["model_messages"].pop("persistent_instructions")
+        source = cc.canonical_json(catalog)
+        instruction = next(item for item in cfg["instructions"] if item["id"] == "completion-outcome")
+        accepted = "an accepted earlier anchor"
+        body = (self.root / "instructions" / instruction["file"]).read_text().rstrip("\n")
+        record = {
+            "instruction_id": instruction["id"], "field": instruction["field"],
+            "model_id": catalog["models"][0]["slug"], "source_fingerprint": "0" * 64,
+            "accepted_anchor": accepted, "anchor_sha256": cc.source_fingerprint(accepted.encode()),
+            "replacement": body,
+        }
+        (self.root / "config/rebased-anchors.yaml").write_bytes(cc.canonical_json({"schema_version": 1, "records": [record]}))
+        with self.assertRaises(cc.CatalogError) as raised:
+            cc.build(self.root, source)
+        conflict = raised.exception.details["conflicts"][0]
+        self.assertEqual(conflict["instruction_id"], instruction["id"])
+        self.assertIn("fingerprint", conflict["reason"])
 
     def test_unknown_set_version_leaves_authored_config_unchanged(self):
         cc.compile_and_commit(self.root, self.source)
