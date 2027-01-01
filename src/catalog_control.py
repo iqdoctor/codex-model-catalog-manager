@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import fcntl
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -97,6 +99,152 @@ def catalog_models(catalog: Any) -> List[Dict[str, Any]]:
             raise CatalogError("duplicate model slug: {}".format(model["slug"]))
         seen.add(model["slug"])
     return models
+
+
+def json_pointer_part(value: str) -> str:
+    return value.replace("~", "~0").replace("/", "~1")
+
+
+def prompt_entries(catalog: Any, variant: str) -> Dict[str, Dict[str, str]]:
+    """Return stable model/field prompt entries and content hashes."""
+    entries: Dict[str, Dict[str, str]] = {}
+
+    def add(model_id: str, pointer: str, text: str) -> None:
+        key = "{}/{}/{}".format(variant, model_id, pointer.lstrip("/"))
+        entries[key] = {
+            "model_id": model_id,
+            "field": pointer,
+            "text": text,
+            "sha256": source_fingerprint(text.encode("utf-8")),
+        }
+
+    for model in catalog_models(catalog):
+        model_id = model["slug"]
+        base_instructions = model.get("base_instructions")
+        if isinstance(base_instructions, str):
+            add(model_id, "/base_instructions", base_instructions)
+
+        def walk(value: Any, pointer: str) -> None:
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    walk(child, pointer + "/" + json_pointer_part(key))
+            elif isinstance(value, list):
+                for index, child in enumerate(value):
+                    walk(child, pointer + "/" + str(index))
+            elif isinstance(value, str):
+                add(model_id, pointer, value)
+
+        walk(model["model_messages"], "/model_messages")
+    return entries
+
+
+def prompt_identity(key: str) -> str:
+    return key.split("/", 1)[1]
+
+
+def generation_directory(root: Path, generation_id_value: Optional[str] = None) -> Path:
+    if generation_id_value is None:
+        return resolved_generation(root)
+    if not GENERATION_ID.fullmatch(generation_id_value):
+        raise CatalogError("generation ID must be a 64-character lowercase hex content address")
+    directory = root / GENERATIONS / generation_id_value
+    validate_generation(directory, generation_id_value)
+    return directory
+
+
+def append_prompt_history_row(path: Path, row: Dict[str, Any]) -> bool:
+    """Append one changed snapshot while serializing competing exporters."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        handle.seek(0)
+        lines = handle.read().splitlines()
+        if lines:
+            try:
+                previous = json.loads(lines[-1])
+                previous_entries = previous["entries"]
+            except (UnicodeError, json.JSONDecodeError, KeyError, TypeError) as exc:
+                raise CatalogError("cannot read the last prompt history row in {}: {}".format(path, exc))
+            if not isinstance(previous_entries, dict):
+                raise CatalogError("last prompt history row has invalid entries in {}".format(path))
+            if previous_entries == row["entries"]:
+                return False
+        handle.seek(0, os.SEEK_END)
+        handle.write(json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+        return True
+
+
+def prompt_diff(root: Path, generation_id_value: Optional[str] = None) -> Dict[str, Any]:
+    generation = generation_directory(root, generation_id_value)
+    base = prompt_entries(load_json(generation / "catalog.base.json"), "base")
+    improved = prompt_entries(load_json(generation / "catalog.improved.json"), "improved")
+    base_by_identity = {prompt_identity(key): entry for key, entry in base.items()}
+    improved_by_identity = {prompt_identity(key): entry for key, entry in improved.items()}
+    report: Dict[str, Any] = {
+        "generation_id": generation.name,
+        "added": [],
+        "removed": [],
+        "changed": [],
+        "unchanged": [],
+    }
+    for identity in sorted(set(base_by_identity) | set(improved_by_identity)):
+        old = base_by_identity.get(identity)
+        new = improved_by_identity.get(identity)
+        if old is None:
+            report["added"].append({"entry": identity, "improved_sha256": new["sha256"]})
+        elif new is None:
+            report["removed"].append({"entry": identity, "base_sha256": old["sha256"]})
+        elif old["sha256"] == new["sha256"]:
+            report["unchanged"].append({"entry": identity, "sha256": old["sha256"]})
+        else:
+            report["changed"].append({
+                "entry": identity,
+                "base_sha256": old["sha256"],
+                "improved_sha256": new["sha256"],
+            })
+    return report
+
+
+def export_prompts(root: Path, snapshot_date: Optional[str] = None,
+                   generation_id_value: Optional[str] = None) -> Dict[str, Any]:
+    generation = generation_directory(root, generation_id_value)
+    if snapshot_date is None:
+        snapshot_date = date.today().isoformat()
+    try:
+        parsed_date = date.fromisoformat(snapshot_date)
+    except ValueError:
+        raise CatalogError("snapshot date must use YYYY-MM-DD")
+    if parsed_date.isoformat() != snapshot_date:
+        raise CatalogError("snapshot date must use YYYY-MM-DD")
+
+    archive = root / "prompt-history"
+    objects = archive / "objects"
+    objects.mkdir(parents=True, exist_ok=True)
+    result: Dict[str, Any] = {"generation_id": generation.name}
+    for variant, filename in (("base", "catalog.base.json"), ("improved", "catalog.improved.json")):
+        entries = prompt_entries(load_json(generation / filename), variant)
+        content_index = {key: entry["sha256"] for key, entry in sorted(entries.items())}
+        for entry in entries.values():
+            digest = entry["sha256"]
+            object_path = objects / (digest + ".md")
+            content = entry["text"].encode("utf-8")
+            if object_path.exists():
+                if object_path.read_bytes() != content:
+                    raise CatalogError("prompt content hash collision or damaged object {}".format(digest))
+            else:
+                atomic_write(object_path, content)
+
+        history_path = archive / (variant + ".jsonl")
+        row = {
+            "date": snapshot_date,
+            "generation_id": generation.name,
+            "entries": content_index,
+        }
+        status = "updated" if append_prompt_history_row(history_path, row) else "unchanged"
+        result[variant] = {"status": status, "entries": len(content_index)}
+    return result
 
 
 def config_data(root: Path) -> Dict[str, Any]:
@@ -544,6 +692,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     set_parser.add_argument("version", choices=sorted(ALLOWED_VERSIONS))
     commands.add_parser("instructions", help="list stable instruction IDs and Markdown bodies")
     commands.add_parser("applicability", help="show the current generation's applicability report")
+    export_parser = commands.add_parser("export-prompts", help="export prompt bodies and append changed base/improved history entries")
+    export_parser.add_argument("--date", dest="snapshot_date", help="snapshot date in YYYY-MM-DD format (default: today)")
+    export_parser.add_argument("--generation", dest="generation_id", help="content-addressed generation ID (default: catalog.current)")
+    diff_parser = commands.add_parser("prompt-diff", help="emit a machine-readable diff of base and improved prompt entries")
+    diff_parser.add_argument("--generation", dest="generation_id", help="content-addressed generation ID (default: catalog.current)")
     args = parser.parse_args(argv)
     root = args.root.resolve()
     try:
@@ -567,6 +720,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print("{}\t{}\n{}\n".format(item["id"], item["field"], body))
         elif args.command == "applicability":
             print(json.dumps(load_json(resolved_generation(root) / "catalog.applicability.json"), indent=2, sort_keys=True))
+        elif args.command == "export-prompts":
+            print(json.dumps(export_prompts(root, args.snapshot_date, args.generation_id), sort_keys=True))
+        elif args.command == "prompt-diff":
+            print(json.dumps(prompt_diff(root, args.generation_id), ensure_ascii=False, indent=2, sort_keys=True))
         return 0
     except (CatalogError, OSError, UnicodeError, json.JSONDecodeError) as exc:
         payload = {"error": str(exc)}

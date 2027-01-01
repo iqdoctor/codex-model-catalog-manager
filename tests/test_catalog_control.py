@@ -3,6 +3,7 @@ import copy
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -450,6 +451,99 @@ class CatalogControlTests(unittest.TestCase):
         self.assertEqual(result["status"], "updated")
         self.assertEqual((self.root / "config/catalog.yaml").read_bytes(), original_config)
         self.assertEqual((self.root / "instructions/completion-outcome.md").read_bytes(), original_instruction)
+
+    def test_prompt_export_maps_model_fields_deduplicates_and_is_idempotent(self):
+        catalog = json.loads(self.source)
+        catalog["models"][0]["model_messages"]["extra_prompt_list"] = ["array prompt", None, 17]
+        duplicate = copy.deepcopy(catalog["models"][0])
+        duplicate["slug"] = "fixture.model.copy"
+        catalog["models"].append(duplicate)
+        source = cc.canonical_json(catalog)
+        rebase = json.loads((self.root / "config/rebased-anchors.yaml").read_text())
+        records = list(rebase["records"])
+        duplicate_records = []
+        for record in records:
+            record["source_fingerprint"] = cc.source_fingerprint(source)
+            copied = dict(record)
+            copied["model_id"] = duplicate["slug"]
+            duplicate_records.append(copied)
+        rebase["records"] = records + duplicate_records
+        (self.root / "config/rebased-anchors.yaml").write_bytes(cc.canonical_json(rebase))
+        generation_id = cc.compile_and_commit(self.root, source)["generation"]
+
+        command = [
+            sys.executable, str(PROJECT / "bin/catalog-control"), "--root", str(self.root),
+            "export-prompts", "--generation", generation_id, "--date", "2027-01-01",
+        ]
+        first = subprocess.run(command, capture_output=True, text=True, check=False)
+        second = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(json.loads(first.stdout)["base"]["status"], "updated")
+        self.assertEqual(json.loads(first.stdout)["improved"]["status"], "updated")
+        self.assertEqual(json.loads(second.stdout)["base"]["status"], "unchanged")
+        self.assertEqual(json.loads(second.stdout)["improved"]["status"], "unchanged")
+
+        base_history = [json.loads(line) for line in (self.root / "prompt-history/base.jsonl").read_text().splitlines()]
+        self.assertEqual(len(base_history), 1)
+        keys = base_history[0]["entries"]
+        self.assertIn("base/fixture.model/base_instructions", keys)
+        self.assertIn("base/fixture.model.copy/base_instructions", keys)
+        self.assertIn("base/fixture.model/model_messages/extra_prompt_list/0", keys)
+        self.assertNotIn("base/fixture.model/model_messages/extra_prompt_list/1", keys)
+        self.assertLess(len(set(keys.values())), len(keys))
+        for digest in set(keys.values()):
+            self.assertTrue((self.root / "prompt-history/objects" / (digest + ".md")).is_file())
+
+    def test_prompt_diff_reports_model_field_changes(self):
+        generation_id = cc.compile_and_commit(self.root, self.source)["generation"]
+        result = subprocess.run(
+            [sys.executable, str(PROJECT / "bin/catalog-control"), "--root", str(self.root), "prompt-diff", "--generation", generation_id],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertIn("changed", report)
+        self.assertTrue(any("fixture.model" in row["entry"] for row in report["changed"]))
+
+    def test_prompt_history_advances_base_and_improved_independently(self):
+        first_generation = cc.compile_and_commit(self.root, self.source)["generation"]
+        first = cc.export_prompts(self.root, "2027-01-01", first_generation)
+        self.assertEqual(first["base"]["status"], "updated")
+        self.assertEqual(first["improved"]["status"], "updated")
+
+        instruction = next(
+            item for item in cc.config_data(self.root)["instructions"]
+            if item["id"] == "delegated-tool-authority"
+        )
+        body_path = self.root / "instructions" / instruction["file"]
+        new_body = body_path.read_text(encoding="utf-8").rstrip("\n") + "\nKeep this check evidence-backed."
+        body_path.write_text(new_body, encoding="utf-8")
+        rebase = json.loads((self.root / "config/rebased-anchors.yaml").read_text())
+        rebase["records"][0]["replacement"] = new_body
+        (self.root / "config/rebased-anchors.yaml").write_bytes(cc.canonical_json(rebase))
+        second_generation = cc.compile_and_commit(self.root, self.source)["generation"]
+        second = cc.export_prompts(self.root, "2027-01-02", second_generation)
+
+        self.assertEqual(second["base"]["status"], "unchanged")
+        self.assertEqual(second["improved"]["status"], "updated")
+        self.assertEqual(len((self.root / "prompt-history/base.jsonl").read_text().splitlines()), 1)
+        self.assertEqual(len((self.root / "prompt-history/improved.jsonl").read_text().splitlines()), 2)
+
+    def test_concurrent_prompt_exports_append_only_one_history_row(self):
+        cc.compile_and_commit(self.root, self.source)
+        command = [
+            sys.executable, str(PROJECT / "bin/catalog-control"), "--root", str(self.root),
+            "export-prompts", "--date", "2027-01-01",
+        ]
+        processes = [subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
+        results = [process.communicate() + (process.returncode,) for process in processes]
+        self.assertTrue(all(returncode == 0 for _, _, returncode in results), results)
+        statuses = [json.loads(stdout)["base"]["status"] for stdout, _, _ in results]
+        self.assertCountEqual(statuses, ["updated", "unchanged"])
+        for variant in ("base", "improved"):
+            rows = (self.root / "prompt-history" / (variant + ".jsonl")).read_text().splitlines()
+            self.assertEqual(len(rows), 1)
 
 
 if __name__ == "__main__":
