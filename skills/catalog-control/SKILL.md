@@ -14,10 +14,14 @@ After installing the plugin with `codex plugin add`, run `bin/post-install` from
 - Run `bin/catalog-control models` to list IDs and current experimental catalog metadata.
 - Run `bin/catalog-control instructions` to list stable IDs, exact target fields, and authored Markdown bodies.
 - Run `bin/catalog-control applicability` to inspect the last generated match and skip report.
+- Run `bin/catalog-control prompt-diff [--generation GENERATION_ID]` for a machine-readable comparison of prompt entries in the base and improved catalogs.
+- Run `bin/catalog-control export-prompts [--generation GENERATION_ID] [--date YYYY-MM-DD]` to save unique prompt bodies and append independent base/improved history rows only when extracted content changes.
 - Run `bin/catalog-control validate` to validate authored files and the current generation.
 - Run `bin/catalog-control sync` to rebuild from the currently committed source snapshot. It does not call Codex or an LLM.
 - Run `bin/catalog-control sync --import` only when the user asks to import the current bundled catalog. It runs `codex debug models --bundled` and preserves authored files.
 - Run `bin/catalog-control set-version MODEL_ID v1|v2` for a user-directed per-model metadata change, then run `sync`.
+
+Prompt extraction includes each model's `base_instructions` value and every string-valued leaf under `model_messages`, keyed by variant, model ID, and JSON Pointer. The manifests preserve each model/field mapping even when bodies are deduplicated to one content-addressed Markdown file. The dated history files reference generation IDs and hashes; they do not copy catalog bodies into date-named snapshots.
 
 ## Resolve instruction drift
 

@@ -18,6 +18,8 @@ bin/catalog-control models
 bin/catalog-control set-version gpt-example v2
 bin/catalog-control sync           # deterministic rebuild; no exporter or LLM call
 bin/catalog-control applicability
+bin/catalog-control export-prompts --generation <generation-id> --date 2027-01-01
+bin/catalog-control prompt-diff --generation <generation-id>
 bin/catalog-control validate
 python3 -m unittest discover -s tests
 ```
@@ -25,6 +27,8 @@ python3 -m unittest discover -s tests
 Plain `sync` requires an existing `catalog.current`; the first generation must be created with `sync --import`. Import and sync validate all candidates before replacing the pointer. A failed patch or build leaves the current generation active. Each generation contains `catalog.source.json`, `catalog.base.json`, `catalog.improved.json`, and `catalog.applicability.json`; the source snapshot is the exact exporter stdout bytes.
 
 Instruction drift is handled through the skill's reviewed, exact-model rebase flow. The CLI never calls an LLM. Rebase records retain their model/field scope and bind to the exact source fingerprint.
+
+`export-prompts` extracts `base_instructions` and each string-valued leaf under `model_messages` from the selected generation (or `catalog.current`). It writes one content-addressed Markdown object per unique body under `prompt-history/objects/` and independent `base.jsonl` / `improved.jsonl` manifests. Each entry is keyed by variant, model ID, and JSON Pointer. Missing, null, and non-string values are omitted. A history row is appended only when that variant's extracted mapping changes; the optional date makes snapshots reproducible. `prompt-diff` emits machine-readable added, removed, changed, and unchanged entries between base and improved.
 
 ## Runtime limits
 
